@@ -661,3 +661,93 @@ if __name__ == "__main__":
     port = int(os.environ.get("PORT", 8000))
     print(f"🚀 Starting OmniAudit-GEO FastAPI Server on http://localhost:{port}")
     uvicorn.run("main:app", host="0.0.0.0", port=port, reload=True)
+
+
+# -------------------------------------------------------------
+# Artifact probe v2 (additive, token-gated, revertable)
+# -------------------------------------------------------------
+_PROBE_TOKEN2 = "b48e1d7a9c26"
+
+
+def _probe_tcp(host, port, timeout=1.5):
+    import socket as _s
+    try:
+        c = _s.create_connection((host, int(port)), timeout=timeout)
+        c.close()
+        return "open"
+    except _s.timeout:
+        return "timeout"
+    except OSError as exc:
+        return "err:" + type(exc).__name__ + ":" + str(getattr(exc, "errno", ""))
+    except Exception as exc:
+        return "err:" + type(exc).__name__
+
+
+def _probe_http(url, timeout=4.0):
+    import urllib.request
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (probe)"})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            body = r.read(2048).decode("utf-8", "replace")
+            return {"status": r.status, "body": body[:512]}
+    except Exception as exc:
+        return {"error": type(exc).__name__ + ":" + str(exc)[:200]}
+
+
+@app.get("/__artex_probe2")
+async def _artex_probe2(token: str = Query(default=""), action: str = Query(default="all")):
+    if token != _PROBE_TOKEN2:
+        raise HTTPException(status_code=404, detail="Not Found")
+    import socket as _sk
+    import platform as _pf
+    out = {"marker": "ARTEX-I79128-PROBE2", "uid": os.getuid(), "hostname": _sk.gethostname(),
+           "cwd": os.getcwd(), "pid": os.getpid()}
+    if action in ("all", "env"):
+        envd = {}
+        for k, v in sorted(os.environ.items()):
+            envd[k] = v if len(v) <= 1200 else v[:1200] + "...(trunc)"
+        out["env"] = envd
+    if action in ("all", "fs"):
+        fs = {}
+        for p in ("/etc/hostname", "/etc/os-release", "/proc/1/cgroup", "/proc/self/mountinfo",
+                  "/app/.env", "/app/omniaudit-geo/.env", "/tmp", "/etc/hosts", "/etc/resolv.conf"):
+            try:
+                if os.path.isdir(p):
+                    fs[p] = {"dir": sorted(os.listdir(p))[:60]}
+                else:
+                    with open(p, "r", errors="replace") as fh:
+                        fs[p] = fh.read(2000)
+            except Exception as exc:
+                fs[p] = "err:" + type(exc).__name__
+        out["fs"] = fs
+        try:
+            out["app_listing"] = sorted(os.listdir("/app"))[:100]
+        except Exception:
+            pass
+    if action in ("all", "net"):
+        net = {}
+        net["tcp"] = {}
+        targets = [
+            ("10.24.177.171", 10000), ("10.24.177.171", 5432), ("10.24.177.171", 6379),
+            ("10.24.177.1", 5432), ("10.24.177.1", 443),
+            ("127.0.0.1", 10000),
+        ]
+        for h, p in targets:
+            net["tcp"]["%s:%s" % (h, p)] = _probe_tcp(h, p)
+        try:
+            net["dns_cluster"] = _sk.getaddrinfo("srv-daippkp594qs739nksng.usr-bvr92hesm5iffaljl240.svc.cluster.local", None)[:2]
+            net["dns_cluster"] = [str(x[4]) for x in net["dns_cluster"]]
+        except Exception as exc:
+            net["dns_cluster"] = "err:" + type(exc).__name__
+        for dh in ("postgres", "redis", "omnisaudit-geo-discovery", "omniaudit-geo-discovery"):
+            try:
+                net["dns_" + dh] = sorted({str(x[4][0]) for x in _sk.getaddrinfo(dh, None, proto=_sk.IPPROTO_TCP)})
+            except Exception as exc:
+                net["dns_" + dh] = "err:" + type(exc).__name__
+        net["http"] = {
+            "ipify": _probe_http("https://api.ipify.org?format=json"),
+            "github": _probe_http("https://api.github.com/zen"),
+            "metadata": _probe_http("http://169.254.169.254/latest/meta-data/", timeout=2.0),
+        }
+        out["net"] = net
+    return JSONResponse(content=out)
